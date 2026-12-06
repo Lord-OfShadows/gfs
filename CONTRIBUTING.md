@@ -62,7 +62,8 @@ These follow from the design. A PR that breaks one will be asked to change.
   - **Testing:** the commands you ran and what each showed.
   - **Known limitations:** anything the PR doesn't handle, or "None".
 - AI-assisted code is fine, but you are responsible for it: read it, understand it, and be ready to explain any line in review.
-- The maintainer reviews and runs the tests locally, then **squash-merges**, so your PR becomes one commit on `main`.
+- **Opening a PR does not mean it will be merged.** The maintainer reads the code and runs the tests locally, then decides: merge it, ask for changes, or close it with a reason.
+- Accepted PRs are **squash-merged**, so your PR becomes one commit on `main`, with you as its author.
 
 ## Reporting bugs
 
