@@ -125,6 +125,7 @@ internal/client/       client_test.go
 3. Fill in the PR template: **What changed**, **Testing** (the commands you ran and what each showed) and **Known limitations** (or "None").
 4. Write commit messages as a short imperative summary, e.g. `Exclude temporary files from chunk statistics`. Add a body if the *why* isn't obvious.
 5. To respond to review, push more commits to the same branch; don't open a new PR.
+6. All PRs must pass CI: `.github/workflows/ci.yml` runs `gofmt -l .`, `go vet ./...` and `go test -race ./...` on every pull request.
 
 **Opening a PR does not mean it will be merged.** The maintainer reads the code and runs the tests locally, then decides: merge it, ask for changes, or close it with a reason. Accepted PRs are **squash-merged**, so your PR becomes one commit on `main`, with you as its author.
 
