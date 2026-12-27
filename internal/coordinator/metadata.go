@@ -21,6 +21,7 @@ var (
 	ErrChunkNotFound    = errors.New("chunk not found")
 	ErrChecksumMismatch = errors.New("checksum mismatch")
 	ErrNoChunkservers   = errors.New("no chunkservers available")
+	ErrLastReplica      = errors.New("last replica of the chunk")
 )
 
 // How many copies of each chunk we try to keep, unless SetReplication changes it
@@ -40,6 +41,7 @@ type Chunk struct {
 	Length   int64
 	Checksum []byte          // SHA-256 recorded at CreateFile; the source of truth
 	Assigned []string        // chunkserver addresses the client was told to write to
+	Bad      []string        // addresses dropped from Assigned because their copy was reported bad
 	Replicas map[string]bool // node IDs that confirmed storing this chunk
 }
 
@@ -66,7 +68,8 @@ type RepairTask struct {
 	Length   int64
 	Checksum []byte
 	Live     []string // Addresses that still hold a copy (possible sources)
-	Assigned []string // every address that has ever held it (never pick these as destinations)
+	Assigned []string // every address listed as holding it (never pick these as destinations)
+	Bad      []string // addresses whose copy was reported bad (destinations of last resort)
 }
 
 // Metadata is the coordinator's in-memory namespace and chunk map.
@@ -129,6 +132,7 @@ func (f *File) clone() *File {
 		cc := *c
 		cc.Checksum = bytes.Clone(c.Checksum)
 		cc.Assigned = slices.Clone(c.Assigned)
+		cc.Bad = slices.Clone(c.Bad)
 		cc.Replicas = maps.Clone(c.Replicas)
 		out.Chunks[i] = &cc
 	}
@@ -344,6 +348,7 @@ func (m *Metadata) UnderReplicated(down map[string]bool, want int) []RepairTask 
 				Checksum: bytes.Clone(c.Checksum),
 				Live:     live,
 				Assigned: slices.Clone(c.Assigned),
+				Bad:      slices.Clone(c.Bad),
 			})
 		}
 	}
@@ -364,5 +369,47 @@ func (m *Metadata) AddReplica(chunkID, addr string) error {
 		return nil // already recorded
 	}
 	c.Assigned = append(c.Assigned, addr)
+	// A fresh, verified copy replaced whatever was bad there before
+	c.Bad = slices.DeleteFunc(c.Bad, func(a string) bool { return a == addr })
 	return nil
+}
+
+// DropReplica stops listing addr as a holder of chunkID, because its copy was
+// reported corrupted or missing. That leaves the chunk short of copies, so the
+// next repair round replaces it. Dropping an address that isn't listed is a
+// no-op, so repeated reports are safe.
+//
+// The last address is never dropped (ErrLastReplica): repair would have no
+// source left, and a wrong report must not make a chunk unreachable.
+func (m *Metadata) DropReplica(chunkID, addr string) error {
+	m.mu.Lock() // we change Assigned: exclusive lock
+	defer m.mu.Unlock()
+
+	c, ok := m.chunks[chunkID]
+	if !ok || !m.isVisible(c.FileID) {
+		// Clients can only read visible files. For a pending one, shrinking
+		// Assigned would also make ReportChunk wait for fewer copies.
+		return fmt.Errorf("%w: %s", ErrChunkNotFound, chunkID)
+	}
+	i := slices.Index(c.Assigned, addr)
+	if i < 0 {
+		return nil // already dropped
+	}
+	if len(c.Assigned) == 1 {
+		return fmt.Errorf("%w: %s on %s", ErrLastReplica, chunkID, addr)
+	}
+	c.Assigned = slices.Delete(c.Assigned, i, i+1)
+	c.Bad = append(c.Bad, addr)
+	return nil
+}
+
+// isVisible reports whether the file with this ID is Visible. Call it while
+// holding mu.
+func (m *Metadata) isVisible(fileID string) bool {
+	for _, f := range m.files {
+		if f.ID == fileID {
+			return f.Visible
+		}
+	}
+	return false
 }

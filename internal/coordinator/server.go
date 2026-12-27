@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"time"
 	"unicode"
@@ -153,14 +154,15 @@ func (s *Server) DeleteFile(ctx context.Context, req *gfspb.DeleteFileRequest) (
 }
 
 // deleteChunks makes a best-effort DeleteChunk call for every chunk on every
-// address it was assigned to. It opens one connection per chunkserver.
+// address it was assigned to, including those whose copy was reported bad (a
+// corrupted file may still be there). It opens one connection per chunkserver.
 //
 // TODO: chunks whose deletion fails become orphans on disk. Garbage
 // collection (comparing chunkserver inventories with metadata) would clean them up.
 func (s *Server) deleteChunks(chunks []*Chunk) {
 	byAddr := map[string][]string{} // address -> chunk IDs
 	for _, c := range chunks {
-		for _, addr := range c.Assigned {
+		for _, addr := range slices.Concat(c.Assigned, c.Bad) {
 			byAddr[addr] = append(byAddr[addr], c.ID)
 		}
 	}
@@ -194,6 +196,19 @@ func (s *Server) ReportChunk(ctx context.Context, req *gfspb.ReportChunkRequest)
 		return nil, toStatus(err)
 	}
 	return &gfspb.ReportChunkResponse{}, nil
+}
+
+// ReportBadReplica stops listing a replica that a client found corrupted or
+// missing. The repair loop then copies the chunk from a good replica.
+func (s *Server) ReportBadReplica(ctx context.Context, req *gfspb.ReportBadReplicaRequest) (*gfspb.ReportBadReplicaResponse, error) {
+	if req.GetChunkId() == "" || req.GetAddress() == "" {
+		return nil, status.Error(codes.InvalidArgument, "chunk_id and address are required")
+	}
+	if err := s.md.DropReplica(req.GetChunkId(), req.GetAddress()); err != nil {
+		return nil, toStatus(err)
+	}
+	slog.Warn("bad replica reported", "chunk_id", req.GetChunkId(), "addr", req.GetAddress())
+	return &gfspb.ReportBadReplicaResponse{}, nil
 }
 
 // Heartbeat records that a chunkserver is alive and tells it how the
@@ -319,7 +334,7 @@ func toStatus(err error) error {
 		code = codes.AlreadyExists
 	case errors.Is(err, ErrFileNotFound), errors.Is(err, ErrChunkNotFound):
 		code = codes.NotFound
-	case errors.Is(err, ErrChecksumMismatch):
+	case errors.Is(err, ErrChecksumMismatch), errors.Is(err, ErrLastReplica):
 		code = codes.FailedPrecondition
 	case errors.Is(err, ErrNoChunkservers):
 		code = codes.Unavailable

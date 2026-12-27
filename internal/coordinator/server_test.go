@@ -303,6 +303,40 @@ func TestPlacementFallsBackToStaticListBeforeFirstHeartbeat(t *testing.T) {
 	}
 }
 
+func TestReportBadReplicaHandler(t *testing.T) {
+	s := NewServer(NewMetadata(), []string{"cs1:7001", "cs2:7001"})
+	ctx := rpcContext(t)
+	createVisibleOn(t, s, createReq("op-1", "/a.txt", "one"))
+	chunk := func() *gfspb.ChunkPlacement {
+		resp, err := s.GetFileMetadata(ctx, &gfspb.GetFileMetadataRequest{Path: "/a.txt"})
+		if err != nil {
+			t.Fatalf("GetFileMetadata: %v", err)
+		}
+		return resp.GetFile().GetChunks()[0]
+	}
+	id := chunk().GetChunk().GetChunkId()
+
+	tests := []struct {
+		name string
+		req  *gfspb.ReportBadReplicaRequest
+		want codes.Code
+	}{
+		{"no chunk ID", &gfspb.ReportBadReplicaRequest{Address: "cs1:7001"}, codes.InvalidArgument},
+		{"no address", &gfspb.ReportBadReplicaRequest{ChunkId: id}, codes.InvalidArgument},
+		{"unknown chunk", &gfspb.ReportBadReplicaRequest{ChunkId: "nope", Address: "cs1:7001"}, codes.NotFound},
+		{"bad replica", &gfspb.ReportBadReplicaRequest{ChunkId: id, Address: "cs1:7001"}, codes.OK},
+		{"last replica", &gfspb.ReportBadReplicaRequest{ChunkId: id, Address: "cs2:7001"}, codes.FailedPrecondition},
+	}
+	for _, tc := range tests { // in order: "last replica" needs "bad replica" first
+		_, err := s.ReportBadReplica(ctx, tc.req)
+		wantCode(t, tc.name, err, tc.want)
+	}
+
+	if got, _ := replicaView(chunk().GetReplicas()); !slices.Equal(got, []string{"cs2:7001"}) {
+		t.Errorf("replicas after the reports = %v, want [cs2:7001]", got)
+	}
+}
+
 func TestHeartbeatHandler(t *testing.T) {
 	s := NewServer(NewMetadata(), nil)
 	ctx := rpcContext(t)
