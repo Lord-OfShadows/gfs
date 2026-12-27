@@ -11,6 +11,7 @@ A small GFS-inspired distributed file system in Go: one coordinator holds the me
 - Chunkservers send heartbeats every second; the coordinator marks silent nodes Suspect, then Unavailable.
 - New chunks are only placed on Healthy nodes, and reads try Healthy replicas first.
 - A repair loop copies chunks that lost a replica to a healthy node, at most 4 copies at a time.
+- A client that finds a corrupted or missing replica reports it, and the repair loop replaces it.
 - Runs as a Docker Compose cluster (1 coordinator + 4 chunkservers, one volume each). Every RPC is logged as one JSON line (successful heartbeats at debug level, so they're hidden by default).
 
 ## Architecture
@@ -87,6 +88,7 @@ sequenceDiagram
 1. **GetFileMetadata** returns the file's chunks in order, each with its replica addresses and the checksum recorded at upload. Replicas are ordered by node health: Healthy first, then nodes the coordinator hasn't heard from, then Suspect, then Unavailable last.
 2. **ReadChunk.** For each chunk, the client tries the replicas in that order, moving on to the next one if a server fails or returns bad data.
 3. **Verify.** Each chunk is checked against the coordinator's recorded checksum, never one reported by a chunkserver. The output is written to a temp file, synced, and renamed into place, so a failed download never leaves a partial file under the target name.
+4. **ReportBadReplica.** If a replica was corrupted or missing and another one then passed the check, the client reports the bad one. The coordinator stops listing it, and repair replaces it. This is best effort: a failed report never fails the download.
 
 ### Failure detection
 
@@ -104,9 +106,9 @@ A single heartbeat moves a node straight back to Healthy (logged as `node recove
 
 Every 2 s the coordinator runs a repair round:
 
-1. Take a snapshot of the Unavailable nodes. If there are none, stop; no RPCs are made.
+1. Take a snapshot of the Unavailable nodes. There may be none: a chunk can also be short of copies because a bad one was reported, or because too few nodes were Healthy when it was written.
 2. `UnderReplicated` lists every chunk of a visible file with fewer than 3 copies outside the Unavailable set (chunks with no live copy are skipped: there's nothing to copy from).
-3. For each chunk, pick a **source** (a live replica on a Healthy node) and a **destination** (a Healthy node that isn't, and never was, assigned the chunk, chosen from a random starting point so repairs spread out).
+3. For each chunk, pick a **source** (a live replica on a Healthy node) and a **destination** (a Healthy node that isn't assigned the chunk, chosen from a random starting point so repairs spread out). A node whose copy of this chunk was reported bad is only chosen if there is no other.
 4. Send `CopyChunk` to the destination. It pulls the chunk from the source with `ReadChunk`, checks the length and checksum against the values the coordinator recorded, writes it atomically, and reports it.
 5. On success, `AddReplica` records the destination in the chunk's metadata, so the next round no longer lists it.
 
@@ -242,6 +244,7 @@ The weak spot is the detection window of up to about 3 s: until the coordinator 
 - **In-memory metadata:** the coordinator's namespace and chunk map are lost when it restarts.
 - **Single coordinator:** no failover or consensus; if it's down, nothing can be uploaded, listed or downloaded.
 - **Over-replication isn't cleaned up:** when a node comes back after its chunks were re-replicated, those chunks have an extra copy that's never garbage-collected.
+- **Bad replicas are only found by reads:** a corrupted or lost copy is noticed when a download tries it. There is no background scrub, so copies that are never read first can stay bad.
 - **Orphan chunks:** chunks left behind by failed deletes or abandoned uploads are not garbage-collected.
 - **Whole-operation CLI timeout:** the CLI has one 60 s timeout for the entire operation, so very large files fail; it should be per chunk.
 - **Sequential uploads:** chunks are uploaded one at a time.
