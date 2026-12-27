@@ -306,6 +306,21 @@ func TestRunOnceReplacesBadReplica(t *testing.T) {
 	}
 }
 
+// A file uploaded while only two nodes were Healthy has two copies per chunk.
+// Once more nodes are Healthy it must get its third, although nobody is down.
+func TestRunOnceRepairsShortWrites(t *testing.T) {
+	c := startRepairCluster(t, 4)
+	c.visibleFile(t, "/a.bin", []string{"cs1:7001", "cs4:7001"}, "chunk zero")
+	c.heartbeatAll() // nobody down
+
+	if n := c.rep.RunOnce(rpcContext(t)); n != 1 {
+		t.Errorf("RunOnce repaired %d chunks, want 1", n)
+	}
+	if n := c.rep.RunOnce(rpcContext(t)); n != 0 {
+		t.Errorf("second RunOnce repaired %d chunks, want 0", n)
+	}
+}
+
 func TestRunRepairsAndStopsOnCancel(t *testing.T) {
 	c := startRepairCluster(t, 4)
 	f, data := c.visibleFile(t, "/a.bin", threeOfFour, "chunk zero", "chunk one")
