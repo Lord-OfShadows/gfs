@@ -110,7 +110,7 @@ Every 2 s the coordinator runs a repair round:
 4. Send `CopyChunk` to the destination. It pulls the chunk from the source with `ReadChunk`, checks the length and checksum against the values the coordinator recorded, writes it atomically, and reports it.
 5. On success, `AddReplica` records the destination in the chunk's metadata, so the next round no longer lists it.
 
-At most 4 repairs run at once: a buffered channel acts as a semaphore, and a `sync.WaitGroup` waits for the whole round. Each `CopyChunk` has a 30 s deadline. A chunk that can't be repaired this round (no healthy source or destination, or a failed copy) is retried in the next one.
+At most 4 repairs run at once: a buffered channel acts as a semaphore, and a `sync.WaitGroup` waits for the whole round. Each `CopyChunk` has a 30 s deadline. If a source's copy is corrupted or unreadable, the next Healthy live copy is tried in the same round. A chunk that can't be repaired this round (no healthy source or destination, or a failed copy) is retried in the next one.
 
 ## Quick start
 
