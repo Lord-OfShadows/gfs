@@ -9,12 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/Lord-OfShadows/gfs/proto/gfspb"
 )
@@ -25,6 +29,8 @@ var ErrChunkCorrupted = errors.New("chunk corrupted")
 const (
 	ChunkSize = 4 << 20  // 4 MiB: files are split into chunks of this size
 	frameSize = 64 << 10 // 64 KiB: bytes per WriteChunk data message
+
+	reportTimeout = 2 * time.Second // deadline for one ReportBadReplica call
 )
 
 // errNotImplemented is returned by the stubs below until they are written.
@@ -315,9 +321,33 @@ func (c *Client) downloadChunk(ctx context.Context, cs gfspb.ChunkServerServiceC
 	return buf, nil
 }
 
-// fetchChunk downloads one chunk from any chunkserver that holds it.
+// isBadReplica reports whether a failed download means the chunkserver's copy
+// itself is bad (corrupted or gone), rather than the server being unreachable.
+func isBadReplica(err error) bool {
+	return errors.Is(err, ErrChunkCorrupted) || status.Code(err) == codes.NotFound
+}
+
+// reportBadReplicas tells the coordinator which copies of a chunk are bad, so
+// it can replace them. Best effort: the caller already has the chunk's data,
+// so a failed report is logged and must not fail the download.
+func (c *Client) reportBadReplicas(ctx context.Context, chunkID string, addrs []string) {
+	for _, addr := range addrs {
+		rctx, cancel := context.WithTimeout(ctx, reportTimeout)
+		_, err := c.coord.ReportBadReplica(rctx, &gfspb.ReportBadReplicaRequest{ChunkId: chunkID, Address: addr})
+		cancel()
+		if err != nil {
+			slog.Warn("could not report bad replica", "chunk_id", chunkID, "addr", addr, "err", err)
+		}
+	}
+}
+
+// fetchChunk downloads one chunk from any chunkserver that holds it. Bad
+// copies found on the way are reported, but only once another copy passed the
+// checksum: that proves the copy was at fault, not this client or the
+// metadata, and that repair has a good source.
 func (c *Client) fetchChunk(ctx context.Context, ref ChunkRef) ([]byte, error) {
 	lastErr := fmt.Errorf("chunk %s has no replicas", ref.ID)
+	var bad []string // addresses whose copy is corrupted or missing
 	for _, addr := range ref.Addrs {
 		cs, err := c.chunkserver(addr)
 		if err != nil {
@@ -326,7 +356,11 @@ func (c *Client) fetchChunk(ctx context.Context, ref ChunkRef) ([]byte, error) {
 		}
 		data, err := c.downloadChunk(ctx, cs, ref)
 		if err == nil {
+			c.reportBadReplicas(ctx, ref.ID, bad)
 			return data, nil // got a good copy
+		}
+		if isBadReplica(err) {
+			bad = append(bad, addr)
 		}
 		lastErr = fmt.Errorf("replica %s: %w", addr, err)
 	}
