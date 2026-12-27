@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"context"
+	"fmt"
 	"crypto/sha256"
 	"errors"
 	"net"
@@ -300,6 +301,33 @@ func TestPlacementFallsBackToStaticListBeforeFirstHeartbeat(t *testing.T) {
 	s := NewServer(NewMetadata(), static)
 	if got := s.placementNodes(); !slices.Equal(got, static) {
 		t.Fatalf("placementNodes = %v, want %v", got, static)
+	}
+}
+
+// A corrupted file may still be on the disk of a node that was reported bad,
+// so deleting the file must clean up there too.
+func TestDeleteFileCleansUpBadReplicas(t *testing.T) {
+	s := NewServer(NewMetadata(), []string{"cs1:7001", "cs2:7001"})
+	var dialed []string
+	s.dial = func(addr string) (*grpc.ClientConn, error) {
+		dialed = append(dialed, addr)
+		return nil, fmt.Errorf("test: not connecting to %s", addr)
+	}
+	createVisibleOn(t, s, createReq("op-1", "/a.txt", "one"))
+	f, err := s.md.GetFile("/a.txt")
+	if err != nil {
+		t.Fatalf("GetFile: %v", err)
+	}
+	if err := s.md.DropReplica(f.Chunks[0].ID, "cs1:7001"); err != nil {
+		t.Fatalf("DropReplica: %v", err)
+	}
+
+	if _, err := s.DeleteFile(rpcContext(t), &gfspb.DeleteFileRequest{Path: "/a.txt"}); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	slices.Sort(dialed)
+	if want := []string{"cs1:7001", "cs2:7001"}; !slices.Equal(dialed, want) {
+		t.Errorf("DeleteFile contacted %v, want %v", dialed, want)
 	}
 }
 

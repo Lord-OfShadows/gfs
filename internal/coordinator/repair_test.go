@@ -256,6 +256,56 @@ func TestRunOnceNothingToDo(t *testing.T) {
 	}
 }
 
+// A dropped (bad) replica must be replaced although every node is healthy: on
+// a node that never had the chunk if there is one, else over the bad copy.
+func TestRunOnceReplacesBadReplica(t *testing.T) {
+	tests := []struct {
+		name    string
+		nodes   int
+		wantDst string
+	}{
+		{name: "spare node", nodes: 4, wantDst: "cs4:7001"},
+		{name: "no spare node", nodes: 3, wantDst: "cs1:7001"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := startRepairCluster(t, tc.nodes)
+			f, data := c.visibleFile(t, "/a.bin", threeOfFour, "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7")
+			for _, ch := range f.Chunks {
+				if err := c.stores["cs1:7001"].Write(ch.ID, []byte("corrupted")); err != nil {
+					t.Fatalf("corrupt chunk on cs1: %v", err)
+				}
+				if err := c.md.DropReplica(ch.ID, "cs1:7001"); err != nil {
+					t.Fatalf("DropReplica: %v", err)
+				}
+			}
+			c.heartbeatAll() // nobody down
+
+			if n := c.rep.RunOnce(rpcContext(t)); n != len(f.Chunks) {
+				t.Errorf("RunOnce repaired %d chunks, want %d", n, len(f.Chunks))
+			}
+			got, err := c.md.GetFile("/a.bin")
+			if err != nil {
+				t.Fatalf("GetFile: %v", err)
+			}
+			want := []string{"cs2:7001", "cs3:7001", tc.wantDst}
+			slices.Sort(want)
+			for i, ch := range got.Chunks {
+				slices.Sort(ch.Assigned)
+				if !slices.Equal(ch.Assigned, want) {
+					t.Errorf("chunk %d: Assigned = %v, want %v", i, ch.Assigned, want)
+				}
+				if stored, err := c.stores[tc.wantDst].Read(ch.ID); err != nil || !bytes.Equal(stored, data[ch.ID]) {
+					t.Errorf("chunk %d on %s = %q, %v; want a good copy", i, tc.wantDst, stored, err)
+				}
+			}
+			if n := c.rep.RunOnce(rpcContext(t)); n != 0 {
+				t.Errorf("second RunOnce repaired %d chunks, want 0", n)
+			}
+		})
+	}
+}
+
 func TestRunRepairsAndStopsOnCancel(t *testing.T) {
 	c := startRepairCluster(t, 4)
 	f, data := c.visibleFile(t, "/a.bin", threeOfFour, "chunk zero", "chunk one")

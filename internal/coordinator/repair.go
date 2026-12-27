@@ -22,9 +22,9 @@ const (
 	copyTimeout   = 30 * time.Second // deadline for one CopyChunk call
 )
 
-// Repairer restores the replica count of chunks that lost a copy to an
-// Unavailable node, by asking a healthy node without the chunk to copy it
-// from a live replica (CopyChunk).
+// Repairer restores the replica count of chunks that are short of copies
+// (their node is Unavailable, or their copy was reported bad), by asking a
+// healthy node without the chunk to copy it from a live replica (CopyChunk).
 type Repairer struct {
 	md      *Metadata
 	reg     *Registry
@@ -146,10 +146,9 @@ func (r *Repairer) repairOne(ctx context.Context, t RepairTask, src, dst string)
 // RunOnce runs one repair round: it finds under-replicated chunks and copies
 // them, at most r.workers at a time. It returns how many chunks it repaired.
 func (r *Repairer) RunOnce(ctx context.Context) int {
+	// An empty down set doesn't mean there is nothing to do: a chunk can be
+	// short of copies on a fully healthy cluster (e.g. a bad copy was dropped).
 	down := r.reg.Unavailable()
-	if len(down) == 0 {
-		return 0 // nobody is dead: nothing to repair
-	}
 
 	healthy := r.reg.Healthy()
 	healthySet := make(map[string]bool, len(healthy))
@@ -166,7 +165,12 @@ func (r *Repairer) RunOnce(ctx context.Context) int {
 
 	for _, t := range tasks {
 		src := pickSource(t.Live, healthySet)
-		dst := pickDestination(healthy, t.Assigned)
+		// Prefer a node that hasn't had a bad copy of this chunk. If there is
+		// none (small cluster), overwriting the bad copy beats not repairing.
+		dst := pickDestination(healthy, slices.Concat(t.Assigned, t.Bad))
+		if dst == "" {
+			dst = pickDestination(healthy, t.Assigned)
+		}
 		if src == "" || dst == "" {
 			continue // can't fix this chunk right now; try next round
 		}
