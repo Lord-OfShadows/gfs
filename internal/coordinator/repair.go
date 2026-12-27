@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/Lord-OfShadows/gfs/proto/gfspb"
 )
@@ -92,14 +94,32 @@ func (r *Repairer) Close() error {
 	return errors.Join(errs...)
 }
 
-// pickSource returns a live replica that is also healthy, or "" if none is.
-func pickSource(live []string, healthy map[string]bool) string {
+// pickSources returns the live replicas that are also healthy, in the order
+// repairOne should try them. The order is random so that a source that hangs
+// (and uses up the whole copy deadline) isn't tried first again every round.
+func pickSources(live []string, healthy map[string]bool) []string {
+	var out []string
 	for _, addr := range live {
 		if healthy[addr] {
-			return addr
+			out = append(out, addr)
 		}
 	}
-	return "" // no healthy source right now: try again next round
+	rand.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+	return out
+}
+
+// anotherSourceMayWork reports whether a failed CopyChunk is worth retrying
+// from a different source. CopyChunk returns DataLoss when the source's bytes
+// are wrong and Unavailable when it couldn't read from the source. Anything
+// else (destination disk error, deadline, chunk deleted meanwhile) would fail
+// the same way, or has no time left, whichever source we pick.
+func anotherSourceMayWork(err error) bool {
+	switch status.Code(err) {
+	case codes.DataLoss, codes.Unavailable:
+		return true
+	default:
+		return false
+	}
 }
 
 // pickDestination returns a healthy node that doesn't already hold the chunk,
@@ -119,16 +139,33 @@ func pickDestination(healthy []string, assigned []string) string {
 	return ""
 }
 
-// repairOne asks dst to copy the chunk from src, then records the new replica.
-func (r *Repairer) repairOne(ctx context.Context, t RepairTask, src, dst string) error {
+// repairOne asks dst to copy the chunk from the first source that works, then
+// records the new replica. It returns the source that was used.
+func (r *Repairer) repairOne(ctx context.Context, t RepairTask, sources []string, dst string) (string, error) {
 	cs, err := r.chunkserver(dst)
 	if err != nil {
-		return fmt.Errorf("connect to %s: %w", dst, err)
+		return "", fmt.Errorf("connect to %s: %w", dst, err)
 	}
 
+	var errs []error
+	for _, src := range sources {
+		err := copyFrom(ctx, cs, t, src)
+		if err == nil {
+			return src, r.md.AddReplica(t.ChunkID, dst)
+		}
+		errs = append(errs, fmt.Errorf("copy %s from %s to %s: %w", t.ChunkID, src, dst, err))
+		if !anotherSourceMayWork(err) {
+			break
+		}
+	}
+	return "", errors.Join(errs...)
+}
+
+// copyFrom makes one CopyChunk call: cs pulls the chunk from src.
+func copyFrom(ctx context.Context, cs gfspb.ChunkServerServiceClient, t RepairTask, src string) error {
 	cctx, cancel := context.WithTimeout(ctx, copyTimeout)
 	defer cancel()
-	_, err = cs.CopyChunk(cctx, &gfspb.CopyChunkRequest{
+	_, err := cs.CopyChunk(cctx, &gfspb.CopyChunkRequest{
 		Chunk: &gfspb.ChunkInfo{
 			ChunkId:  t.ChunkID,
 			Length:   t.Length,
@@ -136,11 +173,7 @@ func (r *Repairer) repairOne(ctx context.Context, t RepairTask, src, dst string)
 		},
 		Source: &gfspb.ReplicaLocation{Address: src},
 	})
-	if err != nil {
-		return fmt.Errorf("copy %s from %s to %s: %w", t.ChunkID, src, dst, err)
-	}
-
-	return r.md.AddReplica(t.ChunkID, dst)
+	return err
 }
 
 // RunOnce runs one repair round: it finds under-replicated chunks and copies
@@ -164,14 +197,14 @@ func (r *Repairer) RunOnce(ctx context.Context) int {
 	repaired := 0
 
 	for _, t := range tasks {
-		src := pickSource(t.Live, healthySet)
+		sources := pickSources(t.Live, healthySet)
 		// Prefer a node that hasn't had a bad copy of this chunk. If there is
 		// none (small cluster), overwriting the bad copy beats not repairing.
 		dst := pickDestination(healthy, slices.Concat(t.Assigned, t.Bad))
 		if dst == "" {
 			dst = pickDestination(healthy, t.Assigned)
 		}
-		if src == "" || dst == "" {
+		if len(sources) == 0 || dst == "" {
 			continue // can't fix this chunk right now; try next round
 		}
 
@@ -181,8 +214,9 @@ func (r *Repairer) RunOnce(ctx context.Context) int {
 			defer wg.Done()
 			defer func() { <-sem }() // give the slot back
 
-			if err := r.repairOne(ctx, t, src, dst); err != nil {
-				slog.Warn("repair failed", "chunk_id", t.ChunkID, "src", src, "dst", dst, "err", err)
+			src, err := r.repairOne(ctx, t, sources, dst)
+			if err != nil {
+				slog.Warn("repair failed", "chunk_id", t.ChunkID, "sources", sources, "dst", dst, "err", err)
 				return
 			}
 			slog.Info("chunk re-replicated", "chunk_id", t.ChunkID, "src", src, "dst", dst)

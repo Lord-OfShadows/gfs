@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/Lord-OfShadows/gfs/internal/chunkserver"
@@ -38,12 +40,12 @@ func TestRegistryUnavailable(t *testing.T) {
 	}
 }
 
-func TestPickSource(t *testing.T) {
+func TestPickSources(t *testing.T) {
 	live := []string{"a", "b", "c"}
 	tests := []struct {
 		name    string
 		healthy map[string]bool
-		want    []string // acceptable answers; empty means ""
+		want    []string // in any order
 	}{
 		{name: "one healthy replica", healthy: map[string]bool{"c": true}, want: []string{"c"}},
 		{name: "several healthy", healthy: map[string]bool{"a": true, "c": true}, want: []string{"a", "c"}},
@@ -52,15 +54,31 @@ func TestPickSource(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := pickSource(live, tc.healthy)
-			if len(tc.want) == 0 {
-				if got != "" {
-					t.Fatalf("pickSource = %q, want \"\"", got)
-				}
-				return
+			got := pickSources(live, tc.healthy)
+			slices.Sort(got) // the order is random on purpose
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("pickSources = %v, want %v in any order", got, tc.want)
 			}
-			if !slices.Contains(tc.want, got) {
-				t.Fatalf("pickSource = %q, want one of %v", got, tc.want)
+		})
+	}
+}
+
+func TestAnotherSourceMayWork(t *testing.T) {
+	tests := []struct {
+		code codes.Code
+		want bool
+	}{
+		{codes.DataLoss, true},    // source copy corrupted
+		{codes.Unavailable, true}, // source unreachable or missing the chunk
+		{codes.Internal, false},   // destination disk error
+		{codes.DeadlineExceeded, false},
+		{codes.Canceled, false}, // coordinator shutting down
+		{codes.NotFound, false}, // file deleted during the copy
+	}
+	for _, tc := range tests {
+		t.Run(tc.code.String(), func(t *testing.T) {
+			if got := anotherSourceMayWork(status.Error(tc.code, "copy failed")); got != tc.want {
+				t.Fatalf("anotherSourceMayWork(%v) = %v, want %v", tc.code, got, tc.want)
 			}
 		})
 	}
@@ -241,6 +259,44 @@ func TestRunOnceRepairsLostReplicas(t *testing.T) {
 		t.Errorf("RunOnce repaired %d chunks, want %d (every chunk had a copy on cs2)", n, len(f.Chunks))
 	}
 	c.checkRepaired(t, f, data)
+}
+
+// With cs2 down, cs1 and cs3 are both healthy sources, but cs1's copies are
+// bad. One round must still repair every chunk, from cs3. Several chunks are
+// used because the source order is random: without failover, each would have
+// only a 50% chance of picking cs3 first.
+func TestRunOnceTriesNextSource(t *testing.T) {
+	tests := []struct {
+		name  string
+		spoil func(s *chunkserver.Store, id string, data []byte) error
+	}{
+		{name: "corrupted copy", spoil: func(s *chunkserver.Store, id string, data []byte) error {
+			bad := bytes.Clone(data)
+			bad[0] ^= 0x01
+			return s.Write(id, bad)
+		}},
+		{name: "missing copy", spoil: func(s *chunkserver.Store, id string, _ []byte) error {
+			return s.Delete(id)
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := startRepairCluster(t, 4)
+			f, data := c.visibleFile(t, "/a.bin", threeOfFour,
+				"c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9")
+			for id, b := range data {
+				if err := tc.spoil(c.stores["cs1:7001"], id, b); err != nil {
+					t.Fatalf("spoil chunk %s on cs1: %v", id, err)
+				}
+			}
+			c.heartbeatAll("cs2:7001")
+
+			if n := c.rep.RunOnce(rpcContext(t)); n != len(f.Chunks) {
+				t.Errorf("RunOnce repaired %d chunks, want %d (cs3 has a good copy of each)", n, len(f.Chunks))
+			}
+			c.checkRepaired(t, f, data)
+		})
+	}
 }
 
 func TestRunOnceNothingToDo(t *testing.T) {
