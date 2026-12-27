@@ -308,6 +308,8 @@ type csNode struct {
 // that report to it and can forward chunks to each other.
 type replicatedCluster struct {
 	coordLis *bufconn.Listener
+	md       *coordinator.Metadata
+	registry *coordinator.Registry
 	nodes    []*csNode
 	dial     func(addr string) (*grpc.ClientConn, error) // maps node addresses to bufconn
 }
@@ -334,9 +336,9 @@ func startReplicatedCluster(t *testing.T, n int) *replicatedCluster {
 		return dialBufconn(lis)
 	}
 
-	coordLis := serve(t, func(s *grpc.Server) {
-		gfspb.RegisterCoordinatorServiceServer(s, coordinator.NewServer(coordinator.NewMetadata(), addrs))
-	})
+	md := coordinator.NewMetadata()
+	coord := coordinator.NewServer(md, addrs)
+	coordLis := serve(t, func(s *grpc.Server) { gfspb.RegisterCoordinatorServiceServer(s, coord) })
 
 	for i, node := range nodes {
 		store, err := chunkserver.NewStore(filepath.Join(t.TempDir(), fmt.Sprintf("data%d", i+1)))
@@ -366,7 +368,7 @@ func startReplicatedCluster(t *testing.T, n int) *replicatedCluster {
 			lis.Close()
 		}
 	})
-	return &replicatedCluster{coordLis: coordLis, nodes: nodes, dial: dial}
+	return &replicatedCluster{coordLis: coordLis, md: md, registry: coord.Registry(), nodes: nodes, dial: dial}
 }
 
 func (rc *replicatedCluster) newClient(t *testing.T) *Client {
@@ -436,5 +438,133 @@ func TestReplicatedUploadSurvivesNodeLoss(t *testing.T) {
 	}
 	if !bytes.Equal(got, data) {
 		t.Fatalf("downloaded %d bytes with %s down, want the %d bytes that were uploaded", len(got), victim.addr, len(data))
+	}
+}
+
+// spoilers damage one stored copy of a chunk in the two ways a client can
+// tell apart from an unreachable server.
+var spoilers = []struct {
+	name  string
+	spoil func(s *chunkserver.Store, id string) error
+}{
+	{name: "corrupted", spoil: func(s *chunkserver.Store, id string) error {
+		data, err := s.Read(id)
+		if err != nil {
+			return err
+		}
+		data[0] ^= 0x01
+		return s.Write(id, data)
+	}},
+	{name: "missing", spoil: func(s *chunkserver.Store, id string) error { return s.Delete(id) }},
+}
+
+// chunkAddrs returns the addresses the coordinator lists for chunk 0 of path.
+func (rc *replicatedCluster) chunkAddrs(t *testing.T, path string) []string {
+	t.Helper()
+	f, err := rc.md.GetFile(path)
+	if err != nil {
+		t.Fatalf("GetFile: %v", err)
+	}
+	return f.Chunks[0].Assigned
+}
+
+func TestDownloadReportsBadReplicaAndRepairReplacesIt(t *testing.T) {
+	for _, tc := range spoilers {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := startReplicatedCluster(t, 4)
+			c := rc.newClient(t)
+			ctx := testContext(t)
+			data := randomBytes(1000)
+
+			info, err := c.Upload(ctx, writeTempFile(t, "input.bin", data), "input.bin")
+			if err != nil {
+				t.Fatalf("Upload: %v", err)
+			}
+			ref := info.Chunks[0]
+			victim := ref.Addrs[0] // the copy the download tries first
+			if err := tc.spoil(rc.node(victim).store, ref.ID); err != nil {
+				t.Fatalf("spoil copy on %s: %v", victim, err)
+			}
+
+			out := filepath.Join(t.TempDir(), "output.bin")
+			if err := c.Download(ctx, "input.bin", out); err != nil {
+				t.Fatalf("Download with a bad copy on %s: %v", victim, err)
+			}
+			if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("downloaded file differs from the upload (read error = %v)", err)
+			}
+			if got := rc.chunkAddrs(t, "input.bin"); !slices.Equal(got, ref.Addrs[1:]) {
+				t.Fatalf("replicas after the download = %v, want %v (without %s)", got, ref.Addrs[1:], victim)
+			}
+
+			// Every node is healthy, yet a repair round must restore 3 copies.
+			for i, n := range rc.nodes {
+				rc.registry.Heartbeat(fmt.Sprintf("cs%d", i+1), n.addr, time.Now())
+			}
+			rep := coordinator.NewRepairer(rc.md, rc.registry, coordinator.RepairWorkers)
+			rep.SetDial(rc.dial)
+			defer rep.Close()
+			if n := rep.RunOnce(ctx); n != 1 {
+				t.Fatalf("RunOnce repaired %d chunks, want 1", n)
+			}
+			addrs := rc.chunkAddrs(t, "input.bin")
+			if len(addrs) != 3 || slices.Contains(addrs, victim) {
+				t.Fatalf("replicas after repair = %v, want 3 without %s", addrs, victim)
+			}
+			for _, addr := range addrs {
+				if got, err := rc.node(addr).store.Read(ref.ID); err != nil || !bytes.Equal(got, data) {
+					t.Errorf("copy on %s is not good (read error = %v)", addr, err)
+				}
+			}
+		})
+	}
+}
+
+// If no copy passes the checksum, the fault may be the client's, so the
+// coordinator's metadata must stay untouched.
+func TestDownloadReportsNothingWithoutAGoodCopy(t *testing.T) {
+	for _, tc := range spoilers {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := startReplicatedCluster(t, 3)
+			c := rc.newClient(t)
+			ctx := testContext(t)
+			info, err := c.Upload(ctx, writeTempFile(t, "input.bin", randomBytes(1000)), "input.bin")
+			if err != nil {
+				t.Fatalf("Upload: %v", err)
+			}
+			ref := info.Chunks[0]
+			for _, n := range rc.nodes {
+				if err := tc.spoil(n.store, ref.ID); err != nil {
+					t.Fatalf("spoil copy on %s: %v", n.addr, err)
+				}
+			}
+			if err := c.Download(ctx, "input.bin", filepath.Join(t.TempDir(), "output.bin")); err == nil {
+				t.Fatal("Download succeeded although every copy is bad")
+			}
+			if got := rc.chunkAddrs(t, "input.bin"); !slices.Equal(got, ref.Addrs) {
+				t.Errorf("replicas = %v, want %v unchanged", got, ref.Addrs)
+			}
+		})
+	}
+}
+
+// An unreachable node may still hold a good copy: that is the heartbeat's
+// business, not a bad replica.
+func TestDownloadDoesNotReportUnreachableReplica(t *testing.T) {
+	rc := startReplicatedCluster(t, 3)
+	c := rc.newClient(t)
+	ctx := testContext(t)
+	info, err := c.Upload(ctx, writeTempFile(t, "input.bin", randomBytes(1000)), "input.bin")
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	ref := info.Chunks[0]
+	rc.node(ref.Addrs[0]).srv.Stop()
+
+	if err := c.Download(ctx, "input.bin", filepath.Join(t.TempDir(), "output.bin")); err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if got := rc.chunkAddrs(t, "input.bin"); !slices.Equal(got, ref.Addrs) {
+		t.Errorf("replicas = %v, want %v unchanged", got, ref.Addrs)
 	}
 }

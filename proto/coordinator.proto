@@ -29,6 +29,11 @@ service CoordinatorService {
   // ReportChunk is sent by a chunkserver after it durably stores a chunk
   // (from a write or a repair copy), and on restart to reconcile its inventory.
   rpc ReportChunk(ReportChunkRequest) returns (ReportChunkResponse);
+
+  // ReportBadReplica is sent by a client that found one replica of a chunk
+  // corrupted or missing and then read a good copy from another replica. The
+  // coordinator stops listing the bad copy, so repair replaces it.
+  rpc ReportBadReplica(ReportBadReplicaRequest) returns (ReportBadReplicaResponse);
 }
 
 // Length and checksum of one chunk the client intends to upload.
@@ -107,3 +112,10 @@ message ReportChunkRequest {
 }
 
 message ReportChunkResponse {}
+
+message ReportBadReplicaRequest {
+  string chunk_id = 1;
+  string address = 2; // chunkserver whose copy is bad, as listed in ChunkPlacement
+}
+
+message ReportBadReplicaResponse {}

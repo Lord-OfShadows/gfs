@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net"
 	"path/filepath"
 	"slices"
@@ -300,6 +301,67 @@ func TestPlacementFallsBackToStaticListBeforeFirstHeartbeat(t *testing.T) {
 	s := NewServer(NewMetadata(), static)
 	if got := s.placementNodes(); !slices.Equal(got, static) {
 		t.Fatalf("placementNodes = %v, want %v", got, static)
+	}
+}
+
+// A corrupted file may still be on the disk of a node that was reported bad,
+// so deleting the file must clean up there too.
+func TestDeleteFileCleansUpBadReplicas(t *testing.T) {
+	s := NewServer(NewMetadata(), []string{"cs1:7001", "cs2:7001"})
+	var dialed []string
+	s.dial = func(addr string) (*grpc.ClientConn, error) {
+		dialed = append(dialed, addr)
+		return nil, fmt.Errorf("test: not connecting to %s", addr)
+	}
+	createVisibleOn(t, s, createReq("op-1", "/a.txt", "one"))
+	f, err := s.md.GetFile("/a.txt")
+	if err != nil {
+		t.Fatalf("GetFile: %v", err)
+	}
+	if err := s.md.DropReplica(f.Chunks[0].ID, "cs1:7001"); err != nil {
+		t.Fatalf("DropReplica: %v", err)
+	}
+
+	if _, err := s.DeleteFile(rpcContext(t), &gfspb.DeleteFileRequest{Path: "/a.txt"}); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	slices.Sort(dialed)
+	if want := []string{"cs1:7001", "cs2:7001"}; !slices.Equal(dialed, want) {
+		t.Errorf("DeleteFile contacted %v, want %v", dialed, want)
+	}
+}
+
+func TestReportBadReplicaHandler(t *testing.T) {
+	s := NewServer(NewMetadata(), []string{"cs1:7001", "cs2:7001"})
+	ctx := rpcContext(t)
+	createVisibleOn(t, s, createReq("op-1", "/a.txt", "one"))
+	chunk := func() *gfspb.ChunkPlacement {
+		resp, err := s.GetFileMetadata(ctx, &gfspb.GetFileMetadataRequest{Path: "/a.txt"})
+		if err != nil {
+			t.Fatalf("GetFileMetadata: %v", err)
+		}
+		return resp.GetFile().GetChunks()[0]
+	}
+	id := chunk().GetChunk().GetChunkId()
+
+	tests := []struct {
+		name string
+		req  *gfspb.ReportBadReplicaRequest
+		want codes.Code
+	}{
+		{"no chunk ID", &gfspb.ReportBadReplicaRequest{Address: "cs1:7001"}, codes.InvalidArgument},
+		{"no address", &gfspb.ReportBadReplicaRequest{ChunkId: id}, codes.InvalidArgument},
+		{"unknown chunk", &gfspb.ReportBadReplicaRequest{ChunkId: "nope", Address: "cs1:7001"}, codes.NotFound},
+		{"bad replica", &gfspb.ReportBadReplicaRequest{ChunkId: id, Address: "cs1:7001"}, codes.OK},
+		{"last replica", &gfspb.ReportBadReplicaRequest{ChunkId: id, Address: "cs2:7001"}, codes.FailedPrecondition},
+	}
+	for _, tc := range tests { // in order: "last replica" needs "bad replica" first
+		_, err := s.ReportBadReplica(ctx, tc.req)
+		wantCode(t, tc.name, err, tc.want)
+	}
+
+	if got, _ := replicaView(chunk().GetReplicas()); !slices.Equal(got, []string{"cs2:7001"}) {
+		t.Errorf("replicas after the reports = %v, want [cs2:7001]", got)
 	}
 }
 

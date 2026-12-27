@@ -19,12 +19,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	CoordinatorService_CreateFile_FullMethodName      = "/gfs.CoordinatorService/CreateFile"
-	CoordinatorService_GetFileMetadata_FullMethodName = "/gfs.CoordinatorService/GetFileMetadata"
-	CoordinatorService_ListFiles_FullMethodName       = "/gfs.CoordinatorService/ListFiles"
-	CoordinatorService_DeleteFile_FullMethodName      = "/gfs.CoordinatorService/DeleteFile"
-	CoordinatorService_Heartbeat_FullMethodName       = "/gfs.CoordinatorService/Heartbeat"
-	CoordinatorService_ReportChunk_FullMethodName     = "/gfs.CoordinatorService/ReportChunk"
+	CoordinatorService_CreateFile_FullMethodName       = "/gfs.CoordinatorService/CreateFile"
+	CoordinatorService_GetFileMetadata_FullMethodName  = "/gfs.CoordinatorService/GetFileMetadata"
+	CoordinatorService_ListFiles_FullMethodName        = "/gfs.CoordinatorService/ListFiles"
+	CoordinatorService_DeleteFile_FullMethodName       = "/gfs.CoordinatorService/DeleteFile"
+	CoordinatorService_Heartbeat_FullMethodName        = "/gfs.CoordinatorService/Heartbeat"
+	CoordinatorService_ReportChunk_FullMethodName      = "/gfs.CoordinatorService/ReportChunk"
+	CoordinatorService_ReportBadReplica_FullMethodName = "/gfs.CoordinatorService/ReportBadReplica"
 )
 
 // CoordinatorServiceClient is the client API for CoordinatorService service.
@@ -49,6 +50,10 @@ type CoordinatorServiceClient interface {
 	// ReportChunk is sent by a chunkserver after it durably stores a chunk
 	// (from a write or a repair copy), and on restart to reconcile its inventory.
 	ReportChunk(ctx context.Context, in *ReportChunkRequest, opts ...grpc.CallOption) (*ReportChunkResponse, error)
+	// ReportBadReplica is sent by a client that found one replica of a chunk
+	// corrupted or missing and then read a good copy from another replica. The
+	// coordinator stops listing the bad copy, so repair replaces it.
+	ReportBadReplica(ctx context.Context, in *ReportBadReplicaRequest, opts ...grpc.CallOption) (*ReportBadReplicaResponse, error)
 }
 
 type coordinatorServiceClient struct {
@@ -119,6 +124,16 @@ func (c *coordinatorServiceClient) ReportChunk(ctx context.Context, in *ReportCh
 	return out, nil
 }
 
+func (c *coordinatorServiceClient) ReportBadReplica(ctx context.Context, in *ReportBadReplicaRequest, opts ...grpc.CallOption) (*ReportBadReplicaResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReportBadReplicaResponse)
+	err := c.cc.Invoke(ctx, CoordinatorService_ReportBadReplica_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CoordinatorServiceServer is the server API for CoordinatorService service.
 // All implementations must embed UnimplementedCoordinatorServiceServer
 // for forward compatibility.
@@ -141,6 +156,10 @@ type CoordinatorServiceServer interface {
 	// ReportChunk is sent by a chunkserver after it durably stores a chunk
 	// (from a write or a repair copy), and on restart to reconcile its inventory.
 	ReportChunk(context.Context, *ReportChunkRequest) (*ReportChunkResponse, error)
+	// ReportBadReplica is sent by a client that found one replica of a chunk
+	// corrupted or missing and then read a good copy from another replica. The
+	// coordinator stops listing the bad copy, so repair replaces it.
+	ReportBadReplica(context.Context, *ReportBadReplicaRequest) (*ReportBadReplicaResponse, error)
 	mustEmbedUnimplementedCoordinatorServiceServer()
 }
 
@@ -168,6 +187,9 @@ func (UnimplementedCoordinatorServiceServer) Heartbeat(context.Context, *Heartbe
 }
 func (UnimplementedCoordinatorServiceServer) ReportChunk(context.Context, *ReportChunkRequest) (*ReportChunkResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReportChunk not implemented")
+}
+func (UnimplementedCoordinatorServiceServer) ReportBadReplica(context.Context, *ReportBadReplicaRequest) (*ReportBadReplicaResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportBadReplica not implemented")
 }
 func (UnimplementedCoordinatorServiceServer) mustEmbedUnimplementedCoordinatorServiceServer() {}
 func (UnimplementedCoordinatorServiceServer) testEmbeddedByValue()                            {}
@@ -298,6 +320,24 @@ func _CoordinatorService_ReportChunk_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _CoordinatorService_ReportBadReplica_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportBadReplicaRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(CoordinatorServiceServer).ReportBadReplica(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: CoordinatorService_ReportBadReplica_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(CoordinatorServiceServer).ReportBadReplica(ctx, req.(*ReportBadReplicaRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // CoordinatorService_ServiceDesc is the grpc.ServiceDesc for CoordinatorService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -328,6 +368,10 @@ var CoordinatorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReportChunk",
 			Handler:    _CoordinatorService_ReportChunk_Handler,
+		},
+		{
+			MethodName: "ReportBadReplica",
+			Handler:    _CoordinatorService_ReportBadReplica_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

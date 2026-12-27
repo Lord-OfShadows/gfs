@@ -514,6 +514,61 @@ func TestAddReplicaUnknownChunk(t *testing.T) {
 	}
 }
 
+func TestDropReplica(t *testing.T) {
+	m := NewMetadata()
+	c := visibleOn(t, m, "/a.bin", "data").Chunks[0] // 3 replicas
+	first, second, last := c.Assigned[0], c.Assigned[1], c.Assigned[2]
+
+	steps := []struct {
+		name         string
+		addr         string
+		wantErr      error
+		wantAssigned []string
+		wantBad      []string
+	}{
+		{name: "address without the chunk", addr: "nowhere", wantAssigned: []string{first, second, last}},
+		{name: "drop one", addr: first, wantAssigned: []string{second, last}, wantBad: []string{first}},
+		{name: "same report again", addr: first, wantAssigned: []string{second, last}, wantBad: []string{first}},
+		{name: "drop another", addr: second, wantAssigned: []string{last}, wantBad: []string{first, second}},
+		{name: "never the last one", addr: last, wantErr: ErrLastReplica, wantAssigned: []string{last}, wantBad: []string{first, second}},
+	}
+	for _, s := range steps { // in order: each step builds on the previous one
+		if err := m.DropReplica(c.ID, s.addr); !errors.Is(err, s.wantErr) {
+			t.Fatalf("%s: DropReplica error = %v, want %v", s.name, err, s.wantErr)
+		}
+		f, err := m.GetFile("/a.bin")
+		if err != nil {
+			t.Fatalf("%s: GetFile: %v", s.name, err)
+		}
+		if got := f.Chunks[0]; !slices.Equal(got.Assigned, s.wantAssigned) || !slices.Equal(got.Bad, s.wantBad) {
+			t.Fatalf("%s: Assigned = %v, Bad = %v; want %v, %v", s.name, got.Assigned, got.Bad, s.wantAssigned, s.wantBad)
+		}
+	}
+
+	// A repair copy onto a formerly bad node makes it a normal replica again.
+	if err := m.AddReplica(c.ID, first); err != nil {
+		t.Fatalf("AddReplica: %v", err)
+	}
+	f, err := m.GetFile("/a.bin")
+	if err != nil {
+		t.Fatalf("GetFile: %v", err)
+	}
+	if got := f.Chunks[0]; !slices.Equal(got.Assigned, []string{last, first}) || !slices.Equal(got.Bad, []string{second}) {
+		t.Errorf("after AddReplica: Assigned = %v, Bad = %v; want %v, %v", got.Assigned, got.Bad, []string{last, first}, []string{second})
+	}
+}
+
+func TestDropReplicaUnknownOrPendingChunk(t *testing.T) {
+	m := NewMetadata()
+	if err := m.DropReplica("no-such-chunk", "a"); !errors.Is(err, ErrChunkNotFound) {
+		t.Errorf("DropReplica(unknown) error = %v, want ErrChunkNotFound", err)
+	}
+	c := mustCreateOn(t, m, "/pending.bin", []string{"a", "b", "c"}, "data").Chunks[0]
+	if err := m.DropReplica(c.ID, "a"); !errors.Is(err, ErrChunkNotFound) {
+		t.Errorf("DropReplica(pending file) error = %v, want ErrChunkNotFound", err)
+	}
+}
+
 func TestAddReplicaResolvesUnderReplication(t *testing.T) {
 	m := NewMetadata()
 	f := visibleOn(t, m, "/a.bin", "one", "two")
