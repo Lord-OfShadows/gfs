@@ -805,6 +805,94 @@ func (*ReportChunkResponse) Descriptor() ([]byte, []int) {
 	return file_coordinator_proto_rawDescGZIP(), []int{14}
 }
 
+type ReportBadReplicaRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ChunkId       string                 `protobuf:"bytes,1,opt,name=chunk_id,json=chunkId,proto3" json:"chunk_id,omitempty"`
+	Address       string                 `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"` // chunkserver whose copy is bad, as listed in ChunkPlacement
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportBadReplicaRequest) Reset() {
+	*x = ReportBadReplicaRequest{}
+	mi := &file_coordinator_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportBadReplicaRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportBadReplicaRequest) ProtoMessage() {}
+
+func (x *ReportBadReplicaRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_coordinator_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportBadReplicaRequest.ProtoReflect.Descriptor instead.
+func (*ReportBadReplicaRequest) Descriptor() ([]byte, []int) {
+	return file_coordinator_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ReportBadReplicaRequest) GetChunkId() string {
+	if x != nil {
+		return x.ChunkId
+	}
+	return ""
+}
+
+func (x *ReportBadReplicaRequest) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+type ReportBadReplicaResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportBadReplicaResponse) Reset() {
+	*x = ReportBadReplicaResponse{}
+	mi := &file_coordinator_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportBadReplicaResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportBadReplicaResponse) ProtoMessage() {}
+
+func (x *ReportBadReplicaResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_coordinator_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportBadReplicaResponse.ProtoReflect.Descriptor instead.
+func (*ReportBadReplicaResponse) Descriptor() ([]byte, []int) {
+	return file_coordinator_proto_rawDescGZIP(), []int{16}
+}
+
 var File_coordinator_proto protoreflect.FileDescriptor
 
 const file_coordinator_proto_rawDesc = "" +
@@ -858,7 +946,11 @@ const file_coordinator_proto_rawDesc = "" +
 	"\x12ReportChunkRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12$\n" +
 	"\x05chunk\x18\x02 \x01(\v2\x0e.gfs.ChunkInfoR\x05chunk\"\x15\n" +
-	"\x13ReportChunkResponse2\x9a\x03\n" +
+	"\x13ReportChunkResponse\"N\n" +
+	"\x17ReportBadReplicaRequest\x12\x19\n" +
+	"\bchunk_id\x18\x01 \x01(\tR\achunkId\x12\x18\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress\"\x1a\n" +
+	"\x18ReportBadReplicaResponse2\xeb\x03\n" +
 	"\x12CoordinatorService\x12=\n" +
 	"\n" +
 	"CreateFile\x12\x16.gfs.CreateFileRequest\x1a\x17.gfs.CreateFileResponse\x12L\n" +
@@ -867,7 +959,8 @@ const file_coordinator_proto_rawDesc = "" +
 	"\n" +
 	"DeleteFile\x12\x16.gfs.DeleteFileRequest\x1a\x17.gfs.DeleteFileResponse\x12:\n" +
 	"\tHeartbeat\x12\x15.gfs.HeartbeatRequest\x1a\x16.gfs.HeartbeatResponse\x12@\n" +
-	"\vReportChunk\x12\x17.gfs.ReportChunkRequest\x1a\x18.gfs.ReportChunkResponseB+Z)github.com/Lord-OfShadows/gfs/proto/gfspbb\x06proto3"
+	"\vReportChunk\x12\x17.gfs.ReportChunkRequest\x1a\x18.gfs.ReportChunkResponse\x12O\n" +
+	"\x10ReportBadReplica\x12\x1c.gfs.ReportBadReplicaRequest\x1a\x1d.gfs.ReportBadReplicaResponseB+Z)github.com/Lord-OfShadows/gfs/proto/gfspbb\x06proto3"
 
 var (
 	file_coordinator_proto_rawDescOnce sync.Once
@@ -881,51 +974,55 @@ func file_coordinator_proto_rawDescGZIP() []byte {
 	return file_coordinator_proto_rawDescData
 }
 
-var file_coordinator_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_coordinator_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_coordinator_proto_goTypes = []any{
-	(*ChunkSpec)(nil),               // 0: gfs.ChunkSpec
-	(*CreateFileRequest)(nil),       // 1: gfs.CreateFileRequest
-	(*CreateFileResponse)(nil),      // 2: gfs.CreateFileResponse
-	(*GetFileMetadataRequest)(nil),  // 3: gfs.GetFileMetadataRequest
-	(*FileMetadata)(nil),            // 4: gfs.FileMetadata
-	(*GetFileMetadataResponse)(nil), // 5: gfs.GetFileMetadataResponse
-	(*ListFilesRequest)(nil),        // 6: gfs.ListFilesRequest
-	(*FileSummary)(nil),             // 7: gfs.FileSummary
-	(*ListFilesResponse)(nil),       // 8: gfs.ListFilesResponse
-	(*DeleteFileRequest)(nil),       // 9: gfs.DeleteFileRequest
-	(*DeleteFileResponse)(nil),      // 10: gfs.DeleteFileResponse
-	(*HeartbeatRequest)(nil),        // 11: gfs.HeartbeatRequest
-	(*HeartbeatResponse)(nil),       // 12: gfs.HeartbeatResponse
-	(*ReportChunkRequest)(nil),      // 13: gfs.ReportChunkRequest
-	(*ReportChunkResponse)(nil),     // 14: gfs.ReportChunkResponse
-	(*ChunkPlacement)(nil),          // 15: gfs.ChunkPlacement
-	(*NodeStats)(nil),               // 16: gfs.NodeStats
-	(NodeState)(0),                  // 17: gfs.NodeState
-	(*ChunkInfo)(nil),               // 18: gfs.ChunkInfo
+	(*ChunkSpec)(nil),                // 0: gfs.ChunkSpec
+	(*CreateFileRequest)(nil),        // 1: gfs.CreateFileRequest
+	(*CreateFileResponse)(nil),       // 2: gfs.CreateFileResponse
+	(*GetFileMetadataRequest)(nil),   // 3: gfs.GetFileMetadataRequest
+	(*FileMetadata)(nil),             // 4: gfs.FileMetadata
+	(*GetFileMetadataResponse)(nil),  // 5: gfs.GetFileMetadataResponse
+	(*ListFilesRequest)(nil),         // 6: gfs.ListFilesRequest
+	(*FileSummary)(nil),              // 7: gfs.FileSummary
+	(*ListFilesResponse)(nil),        // 8: gfs.ListFilesResponse
+	(*DeleteFileRequest)(nil),        // 9: gfs.DeleteFileRequest
+	(*DeleteFileResponse)(nil),       // 10: gfs.DeleteFileResponse
+	(*HeartbeatRequest)(nil),         // 11: gfs.HeartbeatRequest
+	(*HeartbeatResponse)(nil),        // 12: gfs.HeartbeatResponse
+	(*ReportChunkRequest)(nil),       // 13: gfs.ReportChunkRequest
+	(*ReportChunkResponse)(nil),      // 14: gfs.ReportChunkResponse
+	(*ReportBadReplicaRequest)(nil),  // 15: gfs.ReportBadReplicaRequest
+	(*ReportBadReplicaResponse)(nil), // 16: gfs.ReportBadReplicaResponse
+	(*ChunkPlacement)(nil),           // 17: gfs.ChunkPlacement
+	(*NodeStats)(nil),                // 18: gfs.NodeStats
+	(NodeState)(0),                   // 19: gfs.NodeState
+	(*ChunkInfo)(nil),                // 20: gfs.ChunkInfo
 }
 var file_coordinator_proto_depIdxs = []int32{
 	0,  // 0: gfs.CreateFileRequest.chunks:type_name -> gfs.ChunkSpec
-	15, // 1: gfs.CreateFileResponse.chunks:type_name -> gfs.ChunkPlacement
-	15, // 2: gfs.FileMetadata.chunks:type_name -> gfs.ChunkPlacement
+	17, // 1: gfs.CreateFileResponse.chunks:type_name -> gfs.ChunkPlacement
+	17, // 2: gfs.FileMetadata.chunks:type_name -> gfs.ChunkPlacement
 	4,  // 3: gfs.GetFileMetadataResponse.file:type_name -> gfs.FileMetadata
 	7,  // 4: gfs.ListFilesResponse.files:type_name -> gfs.FileSummary
-	16, // 5: gfs.HeartbeatRequest.stats:type_name -> gfs.NodeStats
-	17, // 6: gfs.HeartbeatResponse.state:type_name -> gfs.NodeState
-	18, // 7: gfs.ReportChunkRequest.chunk:type_name -> gfs.ChunkInfo
+	18, // 5: gfs.HeartbeatRequest.stats:type_name -> gfs.NodeStats
+	19, // 6: gfs.HeartbeatResponse.state:type_name -> gfs.NodeState
+	20, // 7: gfs.ReportChunkRequest.chunk:type_name -> gfs.ChunkInfo
 	1,  // 8: gfs.CoordinatorService.CreateFile:input_type -> gfs.CreateFileRequest
 	3,  // 9: gfs.CoordinatorService.GetFileMetadata:input_type -> gfs.GetFileMetadataRequest
 	6,  // 10: gfs.CoordinatorService.ListFiles:input_type -> gfs.ListFilesRequest
 	9,  // 11: gfs.CoordinatorService.DeleteFile:input_type -> gfs.DeleteFileRequest
 	11, // 12: gfs.CoordinatorService.Heartbeat:input_type -> gfs.HeartbeatRequest
 	13, // 13: gfs.CoordinatorService.ReportChunk:input_type -> gfs.ReportChunkRequest
-	2,  // 14: gfs.CoordinatorService.CreateFile:output_type -> gfs.CreateFileResponse
-	5,  // 15: gfs.CoordinatorService.GetFileMetadata:output_type -> gfs.GetFileMetadataResponse
-	8,  // 16: gfs.CoordinatorService.ListFiles:output_type -> gfs.ListFilesResponse
-	10, // 17: gfs.CoordinatorService.DeleteFile:output_type -> gfs.DeleteFileResponse
-	12, // 18: gfs.CoordinatorService.Heartbeat:output_type -> gfs.HeartbeatResponse
-	14, // 19: gfs.CoordinatorService.ReportChunk:output_type -> gfs.ReportChunkResponse
-	14, // [14:20] is the sub-list for method output_type
-	8,  // [8:14] is the sub-list for method input_type
+	15, // 14: gfs.CoordinatorService.ReportBadReplica:input_type -> gfs.ReportBadReplicaRequest
+	2,  // 15: gfs.CoordinatorService.CreateFile:output_type -> gfs.CreateFileResponse
+	5,  // 16: gfs.CoordinatorService.GetFileMetadata:output_type -> gfs.GetFileMetadataResponse
+	8,  // 17: gfs.CoordinatorService.ListFiles:output_type -> gfs.ListFilesResponse
+	10, // 18: gfs.CoordinatorService.DeleteFile:output_type -> gfs.DeleteFileResponse
+	12, // 19: gfs.CoordinatorService.Heartbeat:output_type -> gfs.HeartbeatResponse
+	14, // 20: gfs.CoordinatorService.ReportChunk:output_type -> gfs.ReportChunkResponse
+	16, // 21: gfs.CoordinatorService.ReportBadReplica:output_type -> gfs.ReportBadReplicaResponse
+	15, // [15:22] is the sub-list for method output_type
+	8,  // [8:15] is the sub-list for method input_type
 	8,  // [8:8] is the sub-list for extension type_name
 	8,  // [8:8] is the sub-list for extension extendee
 	0,  // [0:8] is the sub-list for field type_name
@@ -944,7 +1041,7 @@ func file_coordinator_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_coordinator_proto_rawDesc), len(file_coordinator_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
